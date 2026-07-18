@@ -100,12 +100,22 @@ app.use(express.json({ limit: "32kb" }));
 app.use(express.urlencoded({ extended: false }));
 app.use(express.static(path.join(__dirname, "public")));
 
+// Claim = creates an EasyAuth key. Keep low so bots can't farm.
+// Status polling uses a separate higher limit (page waits for postback).
 const claimLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 30,
+  max: 40,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { ok: false, error: "Too many claims. Try again later." },
+  message: { ok: false, error: "Too many claims. Wait a few minutes, then finish the locker again." },
+});
+
+const statusLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { ok: false, error: "Too many status checks. Refresh in a minute." },
 });
 
 const postbackLimiter = rateLimit({
@@ -126,14 +136,14 @@ function requireConfig(res) {
   return true;
 }
 
-async function generateOneDayKey() {
+async function generateOneDayKey(noteOverride) {
   const url = `${EASYAUTH_API_BASE}/api/v1/discord/${encodeURIComponent(EASYAUTH_APP_ID)}/generatekey`;
   const body = {
     level: KEY_LEVEL,
     duration_seconds: KEY_DURATION_SECONDS,
     max_activations: KEY_MAX_ACTIVATIONS,
     hwid_lock: KEY_HWID_LOCK,
-    note: KEY_NOTE,
+    note: noteOverride || KEY_NOTE,
     count: 1,
   };
 
@@ -311,7 +321,9 @@ function consumeTicket({ uniqueId, clickId, ip }) {
 }
 
 /**
- * Claim page auto-calls this. Key only if postback ticket exists (when REQUIRE_POSTBACK).
+ * Claim once when postback ticket is ready.
+ * Each LootLabs completion (unique_id) → one NEW EasyAuth key.
+ * Re-claiming the same completion will not mint another key.
  */
 app.post("/api/claim", claimLimiter, async (req, res) => {
   try {
@@ -330,6 +342,22 @@ app.post("/api/claim", claimLimiter, async (req, res) => {
 
     let ticket = null;
     if (REQUIRE_POSTBACK) {
+      // If they already claimed this session's ticket, return the same key (no double generate)
+      if (uniqueId) {
+        const existing = ticketsByUnique.get(uniqueId);
+        if (existing && existing.usedAt && existing.fullKey) {
+          return res.json({
+            ok: true,
+            key: existing.fullKey,
+            duration_seconds: KEY_DURATION_SECONDS,
+            duration_label: formatDuration(KEY_DURATION_SECONDS),
+            message: "Paste this key into Nyx.",
+            reused: true,
+            anti_bypass: true,
+          });
+        }
+      }
+
       ticket = consumeTicket({ uniqueId, clickId, ip });
       if (!ticket) {
         return res.status(403).json({
@@ -342,13 +370,19 @@ app.post("/api/claim", claimLimiter, async (req, res) => {
       }
     }
 
-    const { key } = await generateOneDayKey();
+    // Brand-new EasyAuth key every successful LootLabs completion
+    const note = ticket
+      ? `${KEY_NOTE}:${String(ticket.uniqueId).slice(0, 16)}`
+      : KEY_NOTE;
+
+    const { key } = await generateOneDayKey(note);
     if (ticket) {
       ticket.keyIssued = key.slice(0, 6) + "…";
+      ticket.fullKey = key; // allow one refresh to re-show same key
     }
 
     console.log(
-      `[claim] key issued ip=${ip} ticket=${ticket?.uniqueId?.slice(0, 12) || "none"}`
+      `[claim] NEW key ip=${ip} ticket=${ticket?.uniqueId?.slice(0, 12) || "none"}`
     );
 
     res.json({
@@ -369,10 +403,10 @@ app.post("/api/claim", claimLimiter, async (req, res) => {
 });
 
 /**
- * Poll helper for the page: is a ticket ready for my IP / puid?
- * Does NOT consume — claim does.
+ * Poll helper: is a ticket ready? Does NOT create a key.
+ * Frontend should poll this, then call /api/claim once.
  */
-app.get("/api/claim/status", claimLimiter, (req, res) => {
+app.get("/api/claim/status", statusLimiter, (req, res) => {
   pruneTickets();
   const clickId = String(req.query.puid || req.query.click_id || "").trim();
   const ip = normalizeIp(clientIp(req));

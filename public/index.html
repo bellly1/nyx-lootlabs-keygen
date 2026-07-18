@@ -132,7 +132,8 @@
       </div>
       <p class="hint">
         Open the <strong>Nyx</strong> loader → paste this key → activate.<br />
-        Key lasts <span id="dur">1 day</span>. One PC (HWID lock).
+        Key lasts <span id="dur">1 day</span>. One PC (HWID lock).<br />
+        Each completed locker = a <strong>new</strong> key.
       </p>
     </div>
   </div>
@@ -154,49 +155,85 @@
         statusEl.innerHTML = '<span class="spin"></span>' + msg;
       }
 
-      async function tryClaim() {
+      async function checkReady() {
+        const q = new URLSearchParams();
+        if (puid) q.set("puid", puid);
+        const res = await fetch("/api/claim/status?" + q.toString());
+        const data = await res.json();
+        return Boolean(data.ok && data.ready);
+      }
+
+      async function claimOnce() {
         const res = await fetch("/api/claim", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ s, puid }),
         });
-        const data = await res.json();
-        if (!data.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
           const err = new Error(data.error || "Claim failed");
-          err.code = data.code;
+          err.code = data.code || (res.status === 429 ? "RATE_LIMIT" : "FAIL");
           throw err;
         }
         return data;
       }
 
       async function waitAndClaim() {
-        const maxAttempts = 20; // ~40s if postback is slightly late
-        let lastErr = null;
+        // 1) Poll STATUS only (does not create keys / barely hits claim limit)
+        const maxPolls = 45; // ~90s
+        let ready = false;
 
-        for (let i = 0; i < maxAttempts; i++) {
-          if (i === 0) setLoading("Generating your key…");
-          else if (i < 4) setLoading("Waiting for LootLabs confirmation…");
-          else setLoading("Still waiting for locker completion…");
+        for (let i = 0; i < maxPolls; i++) {
+          if (i === 0) setLoading("Waiting for LootLabs confirmation…");
+          else if (i > 5) setLoading("Still waiting for locker completion…");
 
           try {
-            const data = await tryClaim();
-            statusEl.className = "status ok";
-            statusEl.textContent = "Key ready — copy and paste into Nyx.";
-            keyInput.value = data.key;
-            if (data.duration_label) durEl.textContent = data.duration_label;
-            keyBox.classList.add("show");
+            ready = await checkReady();
+            if (ready) break;
+          } catch (_) {
+            /* network blip — keep polling */
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+
+        if (!ready) {
+          // One last try: claim may still match by IP if status was flaky
+          setLoading("Generating your key…");
+          try {
+            const data = await claimOnce();
+            showKey(data);
             return;
           } catch (e) {
-            lastErr = e;
-            if (e.code !== "NO_POSTBACK") break;
-            await new Promise((r) => setTimeout(r, 2000));
+            statusEl.className = "status err";
+            statusEl.textContent =
+              e.message ||
+              "No LootLabs completion found. Finish the locker, then refresh.";
+            return;
           }
         }
 
-        statusEl.className = "status err";
-        statusEl.textContent =
-          (lastErr && lastErr.message) ||
-          "Could not verify LootLabs completion. Finish the real locker (no bypass), then refresh.";
+        // 2) Claim ONCE → one new EasyAuth key for this completion
+        setLoading("Generating your key…");
+        try {
+          const data = await claimOnce();
+          showKey(data);
+        } catch (e) {
+          statusEl.className = "status err";
+          if (e.code === "RATE_LIMIT") {
+            statusEl.textContent =
+              "Too many requests. Wait 2–3 minutes, then finish the locker again for a new key.";
+          } else {
+            statusEl.textContent = e.message || "Could not generate key.";
+          }
+        }
+      }
+
+      function showKey(data) {
+        statusEl.className = "status ok";
+        statusEl.textContent = "Key ready — copy and paste into Nyx.";
+        keyInput.value = data.key;
+        if (data.duration_label) durEl.textContent = data.duration_label;
+        keyBox.classList.add("show");
       }
 
       copyBtn.addEventListener("click", async () => {
