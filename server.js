@@ -28,7 +28,12 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
 const EASYAUTH_BOT_TOKEN = (process.env.EASYAUTH_BOT_TOKEN || "").trim();
-const EASYAUTH_APP_ID = (process.env.EASYAUTH_APP_ID || "app_mjlPU10F").trim();
+// Correct EasyAuth app id (Roblox / Nyx). Do not use lookalike typos like app_mjLPUl0F.
+const EASYAUTH_APP_ID_RAW = (process.env.EASYAUTH_APP_ID || "app_mjlPU10F").trim();
+const EASYAUTH_APP_ID =
+  EASYAUTH_APP_ID_RAW === "app_mjLPUl0F" || !EASYAUTH_APP_ID_RAW
+    ? "app_mjlPU10F"
+    : EASYAUTH_APP_ID_RAW;
 const EASYAUTH_API_BASE = (process.env.EASYAUTH_API_BASE || "https://api.easyauth.site").replace(/\/$/, "");
 const KEY_DURATION_SECONDS = Number(process.env.KEY_DURATION_SECONDS || 86400);
 const KEY_LEVEL = Number(process.env.KEY_LEVEL || 0);
