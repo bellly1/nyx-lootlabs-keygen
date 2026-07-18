@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nyx — Get Key</title>
+  <style>
+    :root {
+      --bg: #0b0c10;
+      --card: #12141a;
+      --border: #1e2230;
+      --text: #e8eaf0;
+      --muted: #8b92a5;
+      --accent: #6c8cff;
+      --ok: #3dd68c;
+      --err: #ff6b7a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(1200px 600px at 20% -10%, #1a2040 0%, transparent 55%),
+                  radial-gradient(900px 500px at 100% 0%, #1a1530 0%, transparent 50%),
+                  var(--bg);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 26px 24px;
+      box-shadow: 0 24px 80px rgba(0,0,0,.45);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.35rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .sub { color: var(--muted); font-size: 0.92rem; margin-bottom: 22px; line-height: 1.45; }
+    .status {
+      font-size: 0.9rem;
+      color: var(--muted);
+      min-height: 1.4em;
+      margin-bottom: 14px;
+      line-height: 1.45;
+    }
+    .status.err { color: var(--err); }
+    .status.ok { color: var(--ok); }
+    .key-box {
+      display: none;
+      margin-top: 8px;
+    }
+    .key-box.show { display: block; }
+    label {
+      display: block;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .key-row {
+      display: flex;
+      gap: 8px;
+    }
+    input#key {
+      flex: 1;
+      background: #0a0b0f;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.95rem;
+      padding: 12px 14px;
+      outline: none;
+    }
+    input#key:focus { border-color: #3a4570; }
+    button {
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      font-size: 0.9rem;
+      padding: 0 16px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:hover { filter: brightness(1.08); }
+    button:disabled { opacity: 0.55; cursor: default; }
+    .hint {
+      margin-top: 18px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .spin {
+      display: inline-block;
+      width: 14px; height: 14px;
+      border: 2px solid #3a4570;
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: s 0.7s linear infinite;
+      vertical-align: -2px;
+      margin-right: 8px;
+    }
+    @keyframes s { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Nyx</h1>
+    <p class="sub">Your <strong>1-day</strong> license key appears here after you finish the locker. Paste it into the loader.</p>
+
+    <div id="status" class="status">
+      <span class="spin"></span>Checking LootLabs completion…
+    </div>
+
+    <div id="keyBox" class="key-box">
+      <label for="key">Your license key</label>
+      <div class="key-row">
+        <input id="key" readonly value="" />
+        <button id="copy" type="button">Copy</button>
+      </div>
+      <p class="hint">
+        Open the <strong>Nyx</strong> loader → paste this key → activate.<br />
+        Key lasts <span id="dur">1 day</span>. One PC (HWID lock).
+      </p>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      const s = params.get("s") || "";
+      const puid = params.get("puid") || params.get("click_id") || params.get("cid") || "";
+
+      const statusEl = document.getElementById("status");
+      const keyBox = document.getElementById("keyBox");
+      const keyInput = document.getElementById("key");
+      const copyBtn = document.getElementById("copy");
+      const durEl = document.getElementById("dur");
+
+      function setLoading(msg) {
+        statusEl.className = "status";
+        statusEl.innerHTML = '<span class="spin"></span>' + msg;
+      }
+
+      async function tryClaim() {
+        const res = await fetch("/api/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ s, puid }),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          const err = new Error(data.error || "Claim failed");
+          err.code = data.code;
+          throw err;
+        }
+        return data;
+      }
+
+      async function waitAndClaim() {
+        const maxAttempts = 20; // ~40s if postback is slightly late
+        let lastErr = null;
+
+        for (let i = 0; i < maxAttempts; i++) {
+          if (i === 0) setLoading("Generating your key…");
+          else if (i < 4) setLoading("Waiting for LootLabs confirmation…");
+          else setLoading("Still waiting for locker completion…");
+
+          try {
+            const data = await tryClaim();
+            statusEl.className = "status ok";
+            statusEl.textContent = "Key ready — copy and paste into Nyx.";
+            keyInput.value = data.key;
+            if (data.duration_label) durEl.textContent = data.duration_label;
+            keyBox.classList.add("show");
+            return;
+          } catch (e) {
+            lastErr = e;
+            if (e.code !== "NO_POSTBACK") break;
+            await new Promise((r) => setTimeout(r, 2000));
+          }
+        }
+
+        statusEl.className = "status err";
+        statusEl.textContent =
+          (lastErr && lastErr.message) ||
+          "Could not verify LootLabs completion. Finish the real locker (no bypass), then refresh.";
+      }
+
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(keyInput.value);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+        } catch {
+          keyInput.select();
+          document.execCommand("copy");
+          copyBtn.textContent = "Copied";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+        }
+      });
+
+      waitAndClaim();
+    })();
+  </script>
+</body>
+</html>
