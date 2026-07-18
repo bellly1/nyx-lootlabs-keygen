@@ -166,11 +166,18 @@ async function generateOneDayKey(noteOverride) {
   }
 
   if (!resp.ok) {
-    const msg = data.error || data.message || JSON.stringify(data);
+    const rawErr = data.error || data.message || data;
+    const msg =
+      typeof rawErr === "string"
+        ? rawErr
+        : JSON.stringify(rawErr);
     throw new Error(`EasyAuth ${resp.status}: ${msg}`);
   }
 
+  // EasyAuth success shape: { ok: true, data: { key: "...", keys: ["..."] } }
   const key =
+    data.data?.key ||
+    (Array.isArray(data.data?.keys) && data.data.keys[0]) ||
     data.key ||
     data.license ||
     data.license_key ||
